@@ -135,19 +135,17 @@ def new_link_code(telegram_id: int, telegram_username: str = "") -> str:
     now = time.time()
     telegram_username = str(telegram_username or "").strip().lstrip("@")[:32]
     with app.db() as conn:
-        row = conn.execute(
-            "SELECT code FROM tg_link_codes WHERE telegram_id=? AND used=0 AND expires_at>? "
-            "ORDER BY created_at DESC LIMIT 1", (telegram_id, now)).fetchone()
-        if row:
-            conn.execute("UPDATE tg_link_codes SET telegram_username=? WHERE code=?",
-                         (telegram_username, row["code"]))
-            return str(row["code"])
+        # На каждый /start выдаём НОВЫЙ код, а старые неиспользованные
+        # гасим. Иначе бот 15 минут показывает один и тот же код.
+        conn.execute("UPDATE tg_link_codes SET used=1 WHERE telegram_id=? AND used=0",
+                     (telegram_id,))
         for _ in range(30):
             code = app.make_code()
             exists = conn.execute("SELECT 1 FROM tg_link_codes WHERE code=?", (code,)).fetchone()
             if not exists:
                 conn.execute("INSERT INTO tg_link_codes(code,telegram_id,telegram_username,created_at,expires_at) "
                              "VALUES(?,?,?,?,?)", (code, telegram_id, telegram_username, now, now + 900))
+                print(f"[bot] Новый код {code} для Telegram {telegram_id} ({telegram_username})", flush=True)
                 return code
     raise RuntimeError("Не удалось создать код")
 
