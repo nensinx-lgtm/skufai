@@ -8,7 +8,6 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 import ssl
 import tempfile
 import threading
@@ -31,6 +30,7 @@ from gigachat import GigaChat
 from gigachat.models import ChatCompletionRequest, ChatMessage
 
 from secrets_store import get_master_key, load_secrets
+import skufdb
 
 load_dotenv()
 load_secrets()
@@ -56,8 +56,9 @@ def healthz():
     """Проверка живости для Render и внешнего мониторинга."""
     return jsonify({"ok": True, "service": "SKUF AI", "model": "SKUF AI 4.1 Flash", "mode": "obt"})
 
-# Аккаунты и диалоги живут в SQLite. На Render путь задаётся переменной DATA_DIR
-# (в blueprint подключён диск /data), локально — папка data рядом с приложением.
+# Аккаунты и диалоги живут в базе данных.
+# На хостинге (Render) — PostgreSQL из переменной DATABASE_URL: данные
+# переживают деплой и перезапуск. Локально — файл data/skuf.db (SQLite).
 DATA_DIR = Path(os.getenv("DATA_DIR") or (
     Path(tempfile.gettempdir()) / "skuf-data" if os.getenv("RENDER")
     else BASE_DIR / "data"
@@ -93,10 +94,14 @@ def username_key(username: str) -> str:
     return hmac.new(_FERNET_KEY, b"skuf-username:" + normalized.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    return conn
+def db() -> skufdb.Connection:
+    """Соединение с БД: PostgreSQL при DATABASE_URL, иначе локальный SQLite."""
+    return skufdb.connect(DB_PATH)
+
+
+def db_target() -> str:
+    """Куда именно пишем — для логов (PostgreSQL/SQLite, без пароля)."""
+    return skufdb.describe(DB_PATH)
 
 
 # ---------- тарифы и дневные лимиты (жёсткая проверка на сервере) ----------
@@ -356,15 +361,15 @@ def init_db() -> None:
                                    ("last_ip", "TEXT NOT NULL DEFAULT ''")):
             try:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
-            except sqlite3.OperationalError:
+            except skufdb.OperationalError:
                 pass
         try:
             conn.execute("ALTER TABLE tg_link_codes ADD COLUMN telegram_username TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
+        except skufdb.OperationalError:
             pass
         try:
             conn.execute("ALTER TABLE users ADD COLUMN username_enc TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
+        except skufdb.OperationalError:
             pass
         # Старые тарифы переводим на новые: free/ultra/ultra_plus -> standard.
         conn.execute("UPDATE users SET tier='standard' WHERE lower(tier) IN ('free','ultra','ultra_plus','max')")
@@ -688,7 +693,7 @@ def bot_username() -> str:
         return ""
 
 
-def verify_tg_code(code: str) -> sqlite3.Row | None:
+def verify_tg_code(code: str) -> skufdb.Row | None:
     # Принимаем код с пробелами/дефисами: оставляем только цифры.
     code = re.sub(r"\D", "", str(code or ""))
     if not re.fullmatch(r"\d{6}", code):
@@ -879,7 +884,7 @@ def register():
                          "VALUES(?,?,?,?,'user','standard',?,?,?)",
                          (username_key(name), hash_password(password), time.time(), encrypt_text(name),
                           telegram_id, telegram_username, client_ip()))
-        except sqlite3.IntegrityError:
+        except skufdb.IntegrityError:
             return jsonify({"error": "Такой логин уже занят."}), 409
         conn.execute("UPDATE tg_link_codes SET used=1 WHERE code=?", (code_row["code"],))
     return jsonify({"ok": True, "name": name, "telegram": telegram_username,
@@ -2420,6 +2425,52 @@ def handle_giga_error(exc: Exception):
 @app.errorhandler(413)
 def too_large(_error):
     return jsonify({"error": "Файл слишком большой — он удалён. Попробуй файл поменьше."}), 413
+
+
+# ---------- Telegram-бот внутри web-сервиса Render ----------
+# Именно это гарантирует, что бот и сайт живут на одной машине и в одной
+# базе (/var/data/skuf.db): бот стартует в том же процессе, что и сайт.
+# Отключить можно через RUN_BOT=0 (например, если бот запускается отдельно
+# через start_all.sh).
+def _start_embedded_bot() -> None:
+    on_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID")
+                     or os.getenv("RENDER_EXTERNAL_URL"))
+    if not on_render:
+        return
+    if os.getenv("RUN_BOT", "1").strip().lower() in ("0", "false", "no", "off"):
+        print("[bot] RUN_BOT=0 — встроенный бот не запускается.", flush=True)
+        return
+    token = (os.getenv("BOT_API_TOKEN", "").strip()
+             or os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    if not token:
+        print("[bot] Нет TELEGRAM_BOT_TOKEN — встроенный бот не запущен.", flush=True)
+        return
+    # Не даём нескольким gunicorn-воркерам запустить несколько ботов.
+    try:
+        import fcntl
+        lock_file = open(DATA_DIR / "bot.lock", "w")
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        globals()["_BOT_LOCK_FILE"] = lock_file
+    except ImportError:
+        pass
+    except OSError:
+        print("[bot] Бот уже запущен другим процессом.", flush=True)
+        return
+
+    def _run_bot() -> None:
+        # Небольшая пауза, чтобы Flask успел подняться и отдать порт.
+        time.sleep(3)
+        try:
+            import bot as telegram_bot
+            telegram_bot.run()
+        except Exception:
+            app.logger.exception("Встроенный Telegram-бот остановился")
+
+    threading.Thread(target=_run_bot, name="skuf-telegram-bot", daemon=True).start()
+    print("[bot] Встроенный Telegram-бот запущен в процессе сайта.", flush=True)
+
+
+_start_embedded_bot()
 
 
 if __name__ == "__main__":

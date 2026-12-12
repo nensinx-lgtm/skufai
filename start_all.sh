@@ -4,6 +4,8 @@
 # иначе сайт не видит коды, которые выдаёт бот.
 set -euo pipefail
 export PYTHONUNBUFFERED=1
+# Бот запускается отдельным процессом ниже; встроенный бот в app.py не нужен.
+export RUN_BOT=0
 
 python bot.py &
 BOT_PID=$!

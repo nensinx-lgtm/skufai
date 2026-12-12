@@ -128,7 +128,9 @@ def readable_name(username_key: str) -> str:
 
 def site_url() -> str:
     url = os.getenv("SITE_URL", "").strip()
-    if not url and os.getenv("RENDER"):
+    on_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID")
+                     or os.getenv("RENDER_EXTERNAL_URL"))
+    if not url and on_render:
         # Бот и сайт в одном сервисе Render: сайт слушает $PORT на localhost.
         url = f"http://127.0.0.1:{os.getenv('PORT', '10000')}/"
     if not url:
