@@ -18,7 +18,6 @@
    - `GIGACHAT_CREDENTIALS` — ключ GigaChat (обязательно для ответов ИИ);
    - `TELEGRAM_BOT_TOKEN` — токен @skufv2bot (нужен только боту);
    - `SITE_URL` — публичный адрес сайта, например `https://skuf-ai.onrender.com/`.
-   - `OWNER_USERNAME=luna` уже задан в blueprint.
 5. Нажмите **Deploy**. После сборки откройте `https://<сервис>.onrender.com/healthz` —
    должно вернуться `{"ok": true, "service": "SKUF AI", ...}`.
 
@@ -40,6 +39,7 @@
 
 ## Промокоды
 
+Owner **не выдаётся автоматически** при регистрации — только промокодом.
 - `CODEX-OWNER-9X7K-Q3MZ` — выдаёт **Owner** (регистр не важен, дефисы можно не писать).
 - `lunaebetfemlove` — служебный Owner-код владельца.
 - Остальные коды (`skuf2027`, `codex30` и т.д.) — внутренние тестовые.

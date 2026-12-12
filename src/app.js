@@ -216,16 +216,8 @@ const _0x29f540=_0x1a07;(function(_0x45a9f3,_0x55edae){const _0x36084d=_0x1a07,_
     if (pass.length < 6) { errText('#registerError', 'Пароль должен быть не короче 6 символов.'); return; }
     if (pass !== rep) { errText('#registerError', 'Пароли не совпадают.'); return; }
     errText('#registerError', '');
-    var btn = $('#registerBtn'); if (btn) btn.disabled = true;
-    try {
-      var r = await fetch('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, password: pass }) });
-      var d = await r.json().catch(function () { return {}; });
-      if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось создать аккаунт.');
-      pendingReg = { token: d.token, pass: pass, name: name };
-      showRegTg();
-    } catch (e) {
-      errText('#registerError', e.message || 'Ошибка регистрации');
-    } finally { if (btn) btn.disabled = false; }
+    pendingReg = { pass: pass, name: name };
+    showRegTg();
   }
   async function submitRegTg() {
     if (!pendingReg) return;
@@ -235,17 +227,17 @@ const _0x29f540=_0x1a07;(function(_0x45a9f3,_0x55edae){const _0x36084d=_0x1a07,_
     errText('#regTgNote', '');
     if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; btn.classList.add('loading'); }
     try {
-      var r = await fetch('/api/auth/telegram/bind', {
+      var r = await fetch('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + pendingReg.token },
-        body: JSON.stringify({ code: code, password: pendingReg.pass })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: pendingReg.name, password: pendingReg.pass, code: code })
       });
       var d = await r.json().catch(function () { return {}; });
-      if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось привязать Telegram.');
-      var tok = pendingReg.token; pendingReg = null;
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось создать аккаунт.');
+      var tok = d.token; pendingReg = null;
       enterAppWithToken(tok);
     } catch (e) {
-      errText('#regTgNote', e.message || 'Ошибка привязки');
+      errText('#regTgNote', e.message || 'Ошибка регистрации');
       if (btn) { btn.disabled = false; btn.textContent = 'Войти в SKUF AI'; btn.classList.remove('loading'); }
     }
   }
@@ -254,8 +246,6 @@ const _0x29f540=_0x1a07;(function(_0x45a9f3,_0x55edae){const _0x36084d=_0x1a07,_
     if (rb) rb.onclick = customRegister;
     var st = $('#regTgSubmit');
     if (st) st.onclick = submitRegTg;
-    var sk = $('#regTgSkip');
-    if (sk) sk.onclick = function () { if (pendingReg) { var t = pendingReg.token; pendingReg = null; enterAppWithToken(t); } };
     initOtpGroup('reg', submitRegTg);
   }
   bindRegFlow();

@@ -799,6 +799,8 @@ def register():
     if not creds:
         return jsonify({"error": "Логин: 3–16 символов, только латиница, цифры и _. Пароль: минимум 6 символов."}), 400
     name, password = creds
+    # Регистрация без кода из бота невозможна: аккаунт создаётся только
+    # вместе с Telegram-привязкой. Owner выдаётся только промокодом.
     code_row = verify_tg_code(str(data.get("code", "")))
     if not code_row:
         return jsonify({"error": "Код из бота не найден или истёк. Отправь /start боту ещё раз и введи новый код."}), 400
@@ -810,8 +812,6 @@ def register():
     with db() as conn:
         if conn.execute("SELECT 1 FROM users WHERE telegram_id=?", (telegram_id,)).fetchone():
             return jsonify({"error": "Этот Telegram уже привязан к аккаунту. Войди в него."}), 409
-        # Аккаунт создаётся только вместе с привязкой Telegram: без привязки
-        # зарегистрироваться нельзя. Owner выдаётся только промокодом.
         try:
             conn.execute("INSERT INTO users(username, password_hash, created_at, username_enc, role, tier, telegram_id, telegram_username, last_ip) "
                          "VALUES(?,?,?,?,'user','standard',?,?,?)",

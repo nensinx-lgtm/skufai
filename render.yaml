@@ -27,8 +27,6 @@ services:
         sync: false
       - key: SITE_URL
         sync: false
-      - key: OWNER_USERNAME
-        value: luna
     disk:
       name: skuf-data
       mountPath: /var/data
