@@ -9,7 +9,9 @@ services:
     plan: starter
     region: frankfurt
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 300 --access-logfile - app:app
+    # Бот и сайт должны работать с одной базой: запускаем оба процесса
+    # в одном сервисе (см. start_all.sh).
+    startCommand: bash start_all.sh
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
