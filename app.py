@@ -692,15 +692,21 @@ def verify_tg_code(code: str) -> sqlite3.Row | None:
     # Принимаем код с пробелами/дефисами: оставляем только цифры.
     code = re.sub(r"\D", "", str(code or ""))
     if not re.fullmatch(r"\d{6}", code):
+        print(f"[tg-code] Код '{code}' не похож на 6 цифр.", flush=True)
         return None
     with db() as conn:
         row = conn.execute(
             "SELECT code,telegram_id,telegram_username,expires_at FROM tg_link_codes WHERE code=? AND used=0",
             (code,)).fetchone()
+    # expires_at и time.time() — оба UTC-epoch (секунды с 1970 года),
+    # поэтому часовой пояс сервера (UTC на Render) на TTL не влияет.
+    found = row is not None
+    print(f"[tg-code] Ищем код {code} в {DB_PATH}, найдено: {found}", flush=True)
     if not row:
-        print(f"[tg-code] Код {code} не найден среди активных.", flush=True)
         return None
-    if float(row["expires_at"]) < time.time():
+    left = float(row["expires_at"]) - time.time()
+    print(f"[tg-code] Код {code} найден, осталось {int(left)} сек.", flush=True)
+    if left < 0:
         print(f"[tg-code] Код {code} истёк.", flush=True)
         return None
     return row
@@ -787,6 +793,62 @@ def register_guard_reset() -> None:
 @app.get("/api/auth/bot")
 def auth_bot():
     return jsonify({"ok": True, "username": bot_username()})
+
+
+# ---------- API для Telegram-бота ----------
+# Бот может работать на другой машине (локально, на VPS, в отдельном сервисе).
+# Чтобы код гарантированно попадал в базу сайта, бот создаёт код через этот
+# endpoint, а не пишет в SQLite напрямую. Токен — BOT_API_TOKEN или
+# TELEGRAM_BOT_TOKEN (должен совпадать у сайта и бота).
+BOT_API_TOKEN = (os.getenv("BOT_API_TOKEN", "").strip()
+                 or os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+
+
+def bot_api_authorized() -> bool:
+    if not BOT_API_TOKEN:
+        return False
+    given = request.headers.get("X-Bot-Token", "")
+    return hmac.compare_digest(given, BOT_API_TOKEN)
+
+
+@app.post("/api/bot/link-code")
+def bot_link_code():
+    """Создаёт код привязки Telegram в базе САЙТА и возвращает его боту."""
+    if not BOT_API_TOKEN:
+        print("[bot-api] Нет BOT_API_TOKEN/TELEGRAM_BOT_TOKEN на сайте.", flush=True)
+        return jsonify({"error": "Bot API не настроен на сайте."}), 503
+    if not bot_api_authorized():
+        print("[bot-api] Неверный X-Bot-Token.", flush=True)
+        return jsonify({"error": "forbidden"}), 401
+    data = request.get_json(silent=True) or {}
+    try:
+        telegram_id = int(data.get("telegram_id") or 0)
+    except (TypeError, ValueError):
+        telegram_id = 0
+    if telegram_id <= 0:
+        return jsonify({"error": "telegram_id обязателен"}), 400
+    telegram_username = str(data.get("telegram_username") or "").strip().lstrip("@")[:32]
+    with db() as conn:
+        linked = conn.execute("SELECT username_enc FROM users WHERE telegram_id=?",
+                              (telegram_id,)).fetchone()
+        if linked:
+            name = decrypt_text(linked["username_enc"])
+            print(f"[bot-api] Telegram ID {telegram_id} уже привязан к '{name}'.", flush=True)
+            return jsonify({"ok": True, "linked": name})
+        now = time.time()  # UTC-epoch: не зависит от часового пояса Render
+        for _ in range(30):
+            code = make_code()
+            if conn.execute("SELECT 1 FROM tg_link_codes WHERE code=?", (code,)).fetchone():
+                continue
+            conn.execute(
+                "INSERT INTO tg_link_codes(code,telegram_id,telegram_username,created_at,expires_at,used) "
+                "VALUES(?,?,?,?,?,0)",
+                (code, telegram_id, telegram_username, now, now + 900))
+            print(f"[bot-api] Создан код: {code} для Telegram ID: {telegram_id} "
+                  f"({telegram_username}), DB={DB_PATH}", flush=True)
+            return jsonify({"ok": True, "code": code, "expires_in": 900})
+    return jsonify({"error": "Не удалось создать код"}), 500
+
 
 
 @app.post("/api/auth/register")

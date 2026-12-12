@@ -127,54 +127,100 @@ def readable_name(username_key: str) -> str:
 
 
 def site_url() -> str:
-    url = os.getenv("SITE_URL", "").strip() or "http://127.0.0.1:5000/"
+    url = os.getenv("SITE_URL", "").strip()
+    if not url and os.getenv("RENDER"):
+        # Бот и сайт в одном сервисе Render: сайт слушает $PORT на localhost.
+        url = f"http://127.0.0.1:{os.getenv('PORT', '10000')}/"
+    if not url:
+        url = "http://127.0.0.1:5000/"
     return url if url.endswith("/") else url + "/"
 
 
 def new_link_code(telegram_id: int, telegram_username: str = "") -> str:
-    now = time.time()
+    """Локальный резерв: пишет код в ту же SQLite-базу, что и сайт."""
+    now = time.time()  # UTC-epoch
     telegram_username = str(telegram_username or "").strip().lstrip("@")[:32]
     with app.db() as conn:
-        # На каждый /start выдаём НОВЫЙ код, а старые неиспользованные
-        # гасим. Иначе бот 15 минут показывает один и тот же код.
-        conn.execute("UPDATE tg_link_codes SET used=1 WHERE telegram_id=? AND used=0",
-                     (telegram_id,))
+        # Каждый /start — новый код. Старые оставляем рабочими до истечения
+        # 15 минут, чтобы пользователь мог ввести любой из последних сообщений.
         for _ in range(30):
             code = app.make_code()
             exists = conn.execute("SELECT 1 FROM tg_link_codes WHERE code=?", (code,)).fetchone()
             if not exists:
                 conn.execute("INSERT INTO tg_link_codes(code,telegram_id,telegram_username,created_at,expires_at) "
                              "VALUES(?,?,?,?,?)", (code, telegram_id, telegram_username, now, now + 900))
-                print(f"[bot] Новый код {code} для Telegram {telegram_id} ({telegram_username})", flush=True)
+                print(f"[bot] Создан код: {code} для Telegram ID: {telegram_id} "
+                      f"({telegram_username}), DB={app.DB_PATH}", flush=True)
                 return code
     raise RuntimeError("Не удалось создать код")
+
+
+def site_link_code(telegram_id: int, telegram_username: str) -> tuple[str, str] | None:
+    """Просит сайт создать код в ЕГО базе. Так бот и сайт всегда совпадают,
+    даже если запущены на разных машинах. Возвращает ('code', код) или
+    ('linked', имя), либо None, если сайт недоступен/не настроен."""
+    token = (os.getenv("BOT_API_TOKEN", "").strip()
+             or os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    if not token:
+        print("[bot] Нет TELEGRAM_BOT_TOKEN/BOT_API_TOKEN — код создаю локально.", flush=True)
+        return None
+    url = site_url().rstrip("/") + "/api/bot/link-code"
+    try:
+        response = httpx.post(
+            url,
+            json={"telegram_id": telegram_id, "telegram_username": telegram_username},
+            headers={"X-Bot-Token": token},
+            timeout=15,
+        )
+        data = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+        if response.status_code == 200 and data.get("code"):
+            code = str(data["code"])
+            print(f"[bot] Код получен с сайта: {code} для Telegram ID: {telegram_id}", flush=True)
+            return ("code", code)
+        if response.status_code == 200 and data.get("linked"):
+            name = str(data["linked"])
+            print(f"[bot] Telegram ID {telegram_id} уже привязан к '{name}' (сайт).", flush=True)
+            return ("linked", name)
+        print(f"[bot] Сайт не выдал код: HTTP {response.status_code} {str(data)[:200]}", flush=True)
+    except Exception as exc:
+        print(f"[bot] Сайт {url} недоступен: {exc}", flush=True)
+    return None
 
 
 def handle_start(message: dict) -> None:
     telegram_id = int(message["from"]["id"])
     chat_id = int(message["chat"]["id"])
-    with app.db() as conn:
-        linked = conn.execute("SELECT username_enc FROM users WHERE telegram_id=?",
-                              (telegram_id,)).fetchone()
-    if linked:
+    username = str(message["from"].get("username") or "").strip().lstrip("@")[:32]
+
+    result = site_link_code(telegram_id, username)
+    if result is None:
+        # Сайт недоступен — работаем с локальной базой (бот и сайт на одной машине).
+        with app.db() as conn:
+            linked = conn.execute("SELECT username_enc FROM users WHERE telegram_id=?",
+                                  (telegram_id,)).fetchone()
+        result = ("linked", app.decrypt_text(linked["username_enc"])) if linked \
+            else ("code", new_link_code(telegram_id, username))
+
+    kind, value = result
+    if kind == "linked":
         send(chat_id,
              "👋 <b>SKUF AI</b>\n\n"
              "Этот Telegram уже привязан к аккаунту "
-             f"<b>{app.decrypt_text(linked['username_enc'])}</b>.\n\n"
+             f"<b>{value}</b>.\n\n"
              "Нажми кнопку ниже, чтобы открыть сайт и войти:",
              reply_markup={"inline_keyboard": [[
                  {"text": "🚀 Открыть SKUF AI", "url": site_url()},
              ]]})
         return
-    code = new_link_code(telegram_id, str(message["from"].get("username") or ""))
+
     send(chat_id,
          "👋 <b>SKUF AI</b> — привет!\n\n"
          "Твой код для регистрации на сайте:\n\n"
-         f"🔑 <code>{code}</code>\n\n"
+         f"🔑 <code>{value}</code>\n\n"
          "Введи эти 6 цифр в квадратики на сайте — "
          "и Telegram привяжется к твоему аккаунту 📱\n\n"
          "⏰ Код действует <b>15 минут</b> и подходит только один раз.\n"
-         "Если код не подошёл или истёк — отправь /start ещё раз, старые коды не работают.")
+         "Каждый /start выдаёт новый код. Если код не подошёл — отправь /start ещё раз.")
 
 
 def handle_callback(callback: dict) -> None:
@@ -265,6 +311,12 @@ def run() -> None:
             (DATA_DIR / "bot_username.txt").write_text(username, encoding="utf-8")
             os.environ["TELEGRAM_BOT_USERNAME"] = username
         print(f"Бот @{username} запущен. Ожидаю сообщения… (Ctrl+C — остановить)")
+        print(f"[bot] Локальная база: {app.DB_PATH}", flush=True)
+        print(f"[bot] Сайт для создания кодов: {site_url()}", flush=True)
+        if "127.0.0.1" in site_url() and not os.getenv("RENDER"):
+            print("[bot] ВНИМАНИЕ: SITE_URL не задан. Если сайт на хостинге, "
+                  "коды будут создаваться в локальной базе и сайт их не увидит.",
+                  flush=True)
     except Exception as exc:
         print(f"Не удалось подключиться к Telegram: {exc}")
         print("Проверьте токен и интернет.")
