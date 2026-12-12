@@ -1,0 +1,35 @@
+# Render Blueprint для SKUF AI (открытая бета).
+# Подключение: Render Dashboard → New → Blueprint → выбрать репозиторий.
+services:
+  - type: web
+    name: skuf-ai
+    runtime: python
+    # Free-план не поддерживает постоянные диски: база будет стираться при
+    # каждом рестарте. Для сохранения аккаунтов нужен Starter + disk.
+    plan: starter
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 300 --access-logfile - app:app
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      # База и зашифрованные секреты — на постоянном диске.
+      - key: DATA_DIR
+        value: /var/data
+      - key: SKUF_KEY_DIR
+        value: /var/data/keys
+      # Секреты вводятся в Render Dashboard (sync: false — не хранятся в git).
+      - key: GIGACHAT_CREDENTIALS
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: SITE_URL
+        sync: false
+      - key: OWNER_USERNAME
+        value: luna
+    disk:
+      name: skuf-data
+      mountPath: /var/data
+      sizeGB: 1
